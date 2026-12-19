@@ -1,0 +1,21 @@
+name = "RustFerry"
+repository = "https://github.com/ShiroKSH/rustferry"
+description = "Cargo subcommand for building and deploying Android and iOS apps from a Rust project. iOS builds require a local or remote Mac with Xcode."
+category = "development"
+keywords = ["mobile", "apk", "slint"]
+binaries = ["cargo-ferry"]
+
+[packages]
+cargo = "cargo-ferry"
+
+[install.windows]
+type = "cargo"
+package = "cargo-ferry"
+
+[install.macos]
+type = "cargo"
+package = "cargo-ferry"
+
+[install.linux]
+type = "cargo"
+package = "cargo-ferry"
