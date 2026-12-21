@@ -216,6 +216,7 @@ const VT_RETRY_SECS: u64 = 3600;
 pub const PROVENANCE: &str = "Provenance";
 pub const PUBLISHER: &str = "Publisher";
 pub const VIRUSTOTAL: &str = "VirusTotal";
+pub const MANIFEST: &str = "Manifest";
 
 /// Whether each file was built from the repository's source: GitHub attests
 /// the build, or GitHub Actions uploaded it from a tag on the default branch.
@@ -403,6 +404,7 @@ fn virustotal_check(files: &[File], vt: Option<&mut dyn Scanner>, now: u64) -> (
     let mut table = String::from("| File | VirusTotal |\n|---|---|\n");
     let mut outcome = Outcome::Pass;
     let mut flagged = 0;
+    let mut only_defender = 0;
     for f in files {
         let (sha, verdict) = scan_file(f, vt, POLLS);
         let link = sha
@@ -410,6 +412,10 @@ fn virustotal_check(files: &[File], vt: Option<&mut dyn Scanner>, now: u64) -> (
             .map(|s| format!(" · [report]({})", virustotal::report_url(s)))
             .unwrap_or_default();
         let (o, result) = match &verdict {
+            Verdict::Done(s) if s.defender && s.flagged == 1 => {
+                only_defender += 1;
+                (Outcome::Human, "👀 Only Microsoft Defender flags it".to_string())
+            }
             Verdict::Done(s) if s.defender => (Outcome::Fail, "❌ Microsoft Defender flags it".to_string()),
             Verdict::Done(s) if !s.clean() => (
                 Outcome::Fail,
@@ -430,9 +436,13 @@ fn virustotal_check(files: &[File], vt: Option<&mut dyn Scanner>, now: u64) -> (
     }
     let n = files.len();
     let detail = match outcome {
-        Outcome::Pass => format!("No engine flags any of its {n} files."),
+        Outcome::Pass | Outcome::Noted | Outcome::Unproven => format!("No engine flags any of its {n} files."),
         Outcome::Fail => format!("{flagged} of {n} files are flagged: see the table below."),
         Outcome::Wait => "Still analysing: see the table below.".to_string(),
+        Outcome::Human if only_defender > 0 => format!(
+            "Only Microsoft Defender flags {only_defender} of {n} files. One engine alone is often wrong, \
+             so a maintainer decides: see the table below."
+        ),
         Outcome::Human => "Some files were not scanned: see the table below.".to_string(),
     };
     let mut check = Check::new(VIRUSTOTAL, outcome, detail);
@@ -465,7 +475,7 @@ pub fn review_one(
         id: stem.to_string(),
         added: false,
         markdown: format!("### `{}`\n\n", plain(stem)),
-        checks: vec![Check::new("Manifest", Outcome::Fail, plain(&what))],
+        checks: vec![Check::new(MANIFEST, Outcome::Fail, plain(&what))],
         notes: String::new(),
         target: None,
         maker: None,
@@ -677,6 +687,34 @@ mod tests {
         let (_, v) = scan_file(&file(Some(SHA)), &mut vt, 5);
         assert_eq!(v, Verdict::Done(scan(true)));
         assert_eq!((vt.lookups, vt.downloads, vt.uploads), (3, 1, 1));
+    }
+
+    #[test]
+    fn defender_alone_goes_to_a_maintainer_and_more_engines_fail() {
+        let flagged = |defender: bool, flagged: u32| {
+            Lookup::Done(Scan {
+                flagged,
+                defender,
+                ..scan(false)
+            })
+        };
+        let run = |answer: Lookup| {
+            let mut vt = FakeVt {
+                answers: vec![answer],
+                ..FakeVt::default()
+            };
+            virustotal_check(&[file(Some(SHA))], Some(&mut vt), 0).0
+        };
+        let alone = run(flagged(true, 1));
+        assert_eq!(alone.outcome, Outcome::Human);
+        assert!(
+            alone.detail.starts_with("Only Microsoft Defender flags 1 of 1 files"),
+            "{}",
+            alone.detail
+        );
+        assert_eq!(run(flagged(true, 2)).outcome, Outcome::Fail);
+        assert_eq!(run(flagged(false, 3)).outcome, Outcome::Fail);
+        assert_eq!(run(flagged(false, 2)).outcome, Outcome::Pass);
     }
 
     #[test]
